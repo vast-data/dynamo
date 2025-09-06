@@ -346,6 +346,7 @@ impl<Locality: LocalityProvider + 'static, Metadata: BlockMetadata>
         let target_pool = target_pool.as_ref().unwrap();
 
         let mut queue = BTreeSet::new();
+        let mut req_blocks_to_offload = vec![];
 
         loop {
             if cancellation_token.is_cancelled() {
@@ -366,7 +367,9 @@ impl<Locality: LocalityProvider + 'static, Metadata: BlockMetadata>
             }
 
             // If there is a request, process it.
-            if let Some(request) = queue.pop_first() {
+            while req_blocks_to_offload.len() < MAX_CONCURRENT_TRANSFERS
+                && let Some(request) = queue.pop_first()
+            {
                 // Try to upgrade the block to a strong reference.
                 let block = match request.block.upgrade() {
                     Some(block) => Some(ImmutableBlock::new(block)),
@@ -394,39 +397,39 @@ impl<Locality: LocalityProvider + 'static, Metadata: BlockMetadata>
                         continue;
                     }
 
-                    let target_block = 'target_block: {
-                        if let Ok(blocks) = target_pool.allocate_blocks(1).await
-                            && let Some(block) = blocks.into_iter().next()
-                        {
-                            break 'target_block Some(block);
-                        }
+                    req_blocks_to_offload.push((block, request.sequence_hash));
+                }
+            }
 
-                        tracing::warn!(
-                            "Target pool full. Skipping offload. This should only ever happen with very small pool sizes."
-                        );
-                        None
-                    };
-
-                    if let Some(target_block) = target_block {
+            if req_blocks_to_offload.len() > 0 {
+                if let Ok(target_blocks) = target_pool
+                    .allocate_blocks(req_blocks_to_offload.len())
+                    .await
+                {
+                    for (_, sequence_hash) in req_blocks_to_offload.iter() {
                         tracing::debug!(
                             "Offloading block with sequence hash {} to target pool.",
-                            request.sequence_hash
+                            sequence_hash
                         );
 
                         // Track the offload metric if available
                         if let Some(ref metric) = offload_metric {
                             metric.inc();
                         }
-
-                        transfer_manager
-                            .enqueue_transfer(PendingTransfer::new(
-                                vec![block],
-                                vec![target_block],
-                                None,
-                                target_pool.clone(),
-                            ))
-                            .await?;
                     }
+
+                    transfer_manager
+                        .enqueue_transfer(PendingTransfer::new(
+                            req_blocks_to_offload.drain(..).map(|(x, _)| x).collect(),
+                            target_blocks,
+                            None,
+                            target_pool.clone(),
+                        ))
+                        .await?;
+                } else {
+                    tracing::warn!(
+                        "target pool full. skipping offload. this should only ever happen with very small pool sizes."
+                    );
                 }
             } else {
                 // Await the next request.
