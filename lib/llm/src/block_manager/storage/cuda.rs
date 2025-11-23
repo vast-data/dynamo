@@ -189,13 +189,13 @@ impl PinnedStorage {
                         tracing::warn!("NUMA allocation failed: {}, using direct allocation", e);
                         cudarc::driver::result::malloc_host(
                             size,
-                            sys::CU_MEMHOSTALLOC_WRITECOMBINED,
+                            sys::CU_MEMHOSTALLOC_DEVICEMAP,
                         )
                         .map_err(StorageError::Cuda)? as *mut u8
                     }
                 }
             } else {
-                cudarc::driver::result::malloc_host(size, sys::CU_MEMHOSTALLOC_WRITECOMBINED)
+                cudarc::driver::result::malloc_host(size, sys::CU_MEMHOSTALLOC_DEVICEMAP)
                     .map_err(StorageError::Cuda)? as *mut u8
             };
 
